@@ -1,0 +1,79 @@
+---
+- name: Validate designated root and external secret path
+  ansible.builtin.assert:
+    that:
+      - pipeline_root in ['/mnt/home/nqch-deploy/benchmarking-pipeline', '/home/benchmarking/benchmarking-pipeline']
+      - secret_file | length > 0
+      - secret_file.startswith('/')
+      - not secret_file.startswith((playbook_dir | dirname) + '/')
+      - not (secret_file | realpath).startswith(((playbook_dir | dirname) | realpath) + '/')
+    fail_msg: Set CQT_PIPELINE_SECRETS to an absolute credentials-file path outside this repository.
+
+- name: Load private controller credentials without logging values
+  ansible.builtin.include_vars:
+    file: "{{ secret_file }}"
+    name: pipeline_secrets
+  no_log: true
+
+- name: Check required secret values
+  ansible.builtin.assert:
+    that:
+      - pipeline_secrets.cqt_api_token | default('REPLACE_ME') != 'REPLACE_ME'
+      - pipeline_secrets.cqt_api_token | default('') | length > 0
+      - pipeline_secrets.github_token | default('') != 'REPLACE_ME'
+      - pipeline_secrets.slack_notifications_webhook | default('') != 'REPLACE_ME'
+      - (pipeline_secrets.github_token | default('') | length > 0) if inventory_hostname in groups['reporting'] else (pipeline_secrets.slack_notifications_webhook | default('') | length > 0)
+  no_log: true
+
+- name: Require NQCH credentials compatible with the original KEY=value readers
+  ansible.builtin.assert:
+    that:
+      - (database_url | quote) == database_url
+      - (pipeline_secrets.cqt_api_token | quote) == pipeline_secrets.cqt_api_token
+      - (pipeline_secrets.slack_notifications_webhook | quote) == pipeline_secrets.slack_notifications_webhook
+      - "'\n' not in pipeline_secrets.cqt_api_token"
+      - "'\r' not in pipeline_secrets.cqt_api_token"
+      - "'\n' not in pipeline_secrets.slack_notifications_webhook"
+      - "'\r' not in pipeline_secrets.slack_notifications_webhook"
+    fail_msg: NQCH credential values must support the application's original unquoted KEY=value format.
+  when: inventory_hostname in groups['experiments']
+  no_log: true
+
+- name: Check target runtime Python version without importing application packages
+  ansible.builtin.command:
+    argv: ["{{ runtime_python }}", -c, "import sys; assert sys.version_info[:2] == (3, 12), 'Runtime requires Python 3.12'"]
+  changed_when: false
+
+- name: Create private deployment directories
+  ansible.builtin.file:
+    path: "{{ pipeline_root }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ ['', 'deployment_scripts', 'config', 'envs', 'logs', 'tmp'] + (['sources', 'apps', 'requirements', 'state', 'cache'] if inventory_hostname in groups['reporting'] else []) }}"
+
+- name: Install per-deployment runtime credentials
+  ansible.builtin.template:
+    src: credentials.env.j2
+    dest: "{{ pipeline_root }}/config/credentials.env"
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Install runtime configuration
+  ansible.builtin.template:
+    src: runtime.json.j2
+    dest: "{{ pipeline_root }}/config/runtime.json"
+    mode: "0600"
+
+- name: Install helpers used by both servers
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../files/{{ item }}"
+    dest: "{{ pipeline_root }}/deployment_scripts/{{ item }}"
+    mode: "0700"
+  loop: [runtime.py, manifest.py]
+
+- name: Install environment wrapper
+  ansible.builtin.template:
+    src: run.j2
+    dest: "{{ pipeline_root }}/deployment_scripts/run"
+    mode: "0700"

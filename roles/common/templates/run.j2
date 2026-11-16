@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+ROOT={{ pipeline_root | quote }}
+export PATH="$ROOT/envs/runtime/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+export TZ={{ timezone | quote }}
+export TMPDIR="$ROOT/tmp"
+{% if inventory_hostname in groups['experiments'] %}
+export XDG_CACHE_HOME="$ROOT/tmp"
+export MPLCONFIGDIR="$ROOT/tmp/matplotlib"
+{% else %}
+export XDG_CACHE_HOME="$ROOT/cache"
+export MPLCONFIGDIR="$ROOT/cache/matplotlib"
+{% endif %}
+{% if inventory_hostname in groups['experiments'] %}
+export PIP_NO_CACHE_DIR=1
+unset PIP_CACHE_DIR
+{% else %}
+export PIP_CACHE_DIR="$ROOT/cache/pip"
+{% endif %}
+export TEXMFVAR="$XDG_CACHE_HOME/texmf-var"
+export TEXMFCONFIG="$ROOT/config/texmf"
+export TEXMFHOME="$XDG_CACHE_HOME/texmf-home"
+export NUMBA_CACHE_DIR="$XDG_CACHE_HOME/numba"
+export TORCH_HOME="$XDG_CACHE_HOME/torch"
+export CUDA_CACHE_PATH="$XDG_CACHE_HOME/cuda"
+export JAX_COMPILATION_CACHE_DIR="$XDG_CACHE_HOME/jax"
+export PYTHONDONTWRITEBYTECODE=1
+export GIT_TERMINAL_PROMPT=0
+export CQT_ENV_FILE="$ROOT/config/credentials.env"
+{% if inventory_hostname in groups['experiments'] %}
+export QIBO_CLIENT_CONFIG="$ROOT/config/qibo-client.json"
+{% else %}
+export QIBO_CLIENT_CONFIG="$ROOT/state/qibo-client.json"
+{% endif %}
+export QIBOLAB_PLATFORMS="$ROOT/platforms"
+set -a
+source "$ROOT/config/credentials.env"
+set +a
+exec "$ROOT/envs/runtime/bin/python" -B "$ROOT/deployment_scripts/runtime.py" --config "$ROOT/config/runtime.json" "$@"

@@ -1,0 +1,44 @@
+---
+- name: Prepare isolated experiment deployment (does not activate)
+  hosts: experiments
+  gather_facts: false
+  any_errors_fatal: true
+  environment:
+    TMPDIR: "{{ pipeline_root }}/tmp"
+    XDG_CACHE_HOME: "{{ pipeline_root }}/tmp"
+  vars_files: [../config/pipeline.yml]
+  pre_tasks:
+    - name: Check experiment runtime configuration before deployment changes
+      ansible.builtin.stat:
+        path: "{{ pipeline_root }}/config/runtime.json"
+      register: experiment_config
+    - name: Read current experiment activation setting
+      ansible.builtin.slurp:
+        src: "{{ pipeline_root }}/config/runtime.json"
+      register: experiment_activation
+      when: experiment_config.stat.exists
+    - name: Require the experiment deployment to be stopped for maintenance
+      ansible.builtin.assert:
+        that: not ((experiment_activation.content | b64decode | from_json).enabled | default(false) | bool)
+        fail_msg: Stop the new pipeline and wait for its Slurm jobs to finish before redeploying. This playbook never stops running work automatically.
+      when: experiment_config.stat.exists
+    - name: Check for running or queued experiment jobs before changing paths
+      ansible.builtin.command:
+        argv: [squeue, -h, -u, "{{ ansible_user }}"]
+      register: experiment_jobs
+      changed_when: false
+    - name: Require jobs to finish before rebuilding the workspace
+      ansible.builtin.assert:
+        that: experiment_jobs.stdout | trim | length == 0
+        fail_msg: Wait for existing Slurm jobs to finish before deployment; no jobs are cancelled automatically.
+  roles: [experiments]
+
+- name: Prepare isolated reporting deployment (does not activate)
+  hosts: reporting
+  gather_facts: false
+  any_errors_fatal: true
+  environment:
+    TMPDIR: "{{ pipeline_root }}/tmp"
+    XDG_CACHE_HOME: "{{ pipeline_root }}/cache"
+  vars_files: [../config/pipeline.yml]
+  roles: [reporting]

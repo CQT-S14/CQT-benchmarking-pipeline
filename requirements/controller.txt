@@ -1,0 +1,2 @@
+# Controller reference only; not installed remotely.
+ansible-core==2.21.6

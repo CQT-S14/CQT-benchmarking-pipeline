@@ -1,0 +1,126 @@
+---
+- name: Prepare common files
+  ansible.builtin.include_role:
+    name: common
+
+- name: Install AWS reporting helpers
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../files/{{ item }}"
+    dest: "{{ pipeline_root }}/deployment_scripts/{{ item }}"
+    mode: "0700"
+  loop: [prepare_reporting.py]
+
+- name: Remove NQCH-only and superseded helpers from AWS
+  ansible.builtin.file:
+    path: "{{ pipeline_root }}/deployment_scripts/{{ item }}"
+    state: absent
+  loop: [verify_workspace.py, run.sbatch, prepare_experiments.py, original_publishing.py]
+
+- name: Check reporting system dependencies without changing system packages
+  ansible.builtin.command:
+    argv: ["{{ item }}", --version]
+  loop: [git, screen, pdflatex]
+  changed_when: false
+
+- name: Fetch immutable reporting source
+  ansible.builtin.git:
+    repo: "{{ reporting_repository }}"
+    dest: "{{ pipeline_root }}/sources/CQT-reporting-{{ reporting_revision }}"
+    version: "{{ reporting_revision }}"
+    update: false
+    force: false
+
+- name: Read actual reporting source revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/sources/CQT-reporting-{{ reporting_revision }}", rev-parse, HEAD]
+  register: reporting_head
+  changed_when: false
+
+- name: Require the configured reporting revision
+  ansible.builtin.assert:
+    that: reporting_head.stdout == reporting_revision
+
+- name: Refuse modified tracked reporting source files
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/sources/CQT-reporting-{{ reporting_revision }}", diff, --quiet, HEAD, --]
+  changed_when: false
+
+- name: Prepare separate reporting working copy without Git branch switching
+  ansible.builtin.command:
+    argv: ["{{ runtime_python }}", "{{ pipeline_root }}/deployment_scripts/prepare_reporting.py", "{{ pipeline_root }}", "{{ reporting_revision }}", reporting]
+  register: prepare_result
+  changed_when: prepare_result.stdout == 'changed'
+
+- name: Create independent reporting environment
+  ansible.builtin.command:
+    argv:
+      - "{{ virtualenv_builder }}"
+      - venv
+      - --seed
+      - --allow-existing
+      - --no-managed-python
+      - --no-python-downloads
+      - --no-project
+      - --no-config
+      - --link-mode
+      - copy
+      - --python
+      - "{{ runtime_python }}"
+      - "{{ pipeline_root }}/envs/runtime"
+    creates: "{{ pipeline_root }}/envs/runtime/bin/pip"
+  environment:
+    UV_CACHE_DIR: "{{ pipeline_root }}/cache/uv"
+
+- name: Install observed reporting constraints
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../requirements/reporting-constraints.txt"
+    dest: "{{ pipeline_root }}/requirements/constraints.txt"
+    mode: "0600"
+
+- name: Bootstrap package installer inside the new reporting environment
+  ansible.builtin.command:
+    argv: ["{{ pipeline_root }}/envs/runtime/bin/python", -m, pip, install, packaging==24.2]
+  register: bootstrap_result
+  changed_when: "'Successfully installed' in bootstrap_result.stdout"
+  environment:
+    PIP_CACHE_DIR: "{{ pipeline_root }}/cache/pip"
+    TMPDIR: "{{ pipeline_root }}/tmp"
+
+- name: Install reporting dependencies
+  vars:
+    ansible_python_interpreter: "{{ pipeline_root }}/envs/runtime/bin/python"
+  ansible.builtin.pip:
+    requirements: "{{ pipeline_root }}/apps/CQT-reporting/deployment-requirements.txt"
+    executable: "{{ pipeline_root }}/envs/runtime/bin/pip"
+    extra_args: "-c {{ pipeline_root }}/requirements/constraints.txt"
+  environment:
+    PIP_CACHE_DIR: "{{ pipeline_root }}/cache/pip"
+    TMPDIR: "{{ pipeline_root }}/tmp"
+
+- name: Connect report script to its own runtime environment
+  ansible.builtin.file:
+    src: "{{ pipeline_root }}/envs/runtime"
+    dest: "{{ pipeline_root }}/apps/CQT-reporting/.venv"
+    state: link
+
+- name: Install authentication helper without embedding token in Git URLs
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../files/git-askpass.sh"
+    dest: "{{ pipeline_root }}/deployment_scripts/git-askpass"
+    mode: "0700"
+
+- name: Prepare separate publishing checkout (fetch only, no publication)
+  ansible.builtin.git:
+    repo: "{{ reporting_repository }}"
+    dest: "{{ pipeline_root }}/publishing"
+    version: "{{ publishing_branch }}"
+    single_branch: true
+    depth: 1
+    force: false
+    update: false
+
+- name: Record actual reporting deployment
+  ansible.builtin.command:
+    argv: ["{{ pipeline_root }}/envs/runtime/bin/python", -B, "{{ pipeline_root }}/deployment_scripts/manifest.py", "{{ pipeline_root }}", reporting]
+  register: manifest_result
+  changed_when: manifest_result.stdout == 'changed'

@@ -1,0 +1,155 @@
+---
+- name: Prepare common files
+  ansible.builtin.include_role:
+    name: common
+
+- name: Install NQCH workspace verification helper
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../files/verify_workspace.py"
+    dest: "{{ pipeline_root }}/deployment_scripts/verify_workspace.py"
+    mode: "0700"
+
+- name: Remove reporting-only and superseded helpers from NQCH
+  ansible.builtin.file:
+    path: "{{ pipeline_root }}/deployment_scripts/{{ item }}"
+    state: absent
+  loop: [prepare_reporting.py, original_publishing.py, prepare_experiments.py]
+
+- name: Check seed resources without executing hardware code
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: ["{{ hardware_environment_seed }}", "{{ platform_seed }}"]
+  register: seed_stats
+
+- name: Require existing read-only seeds
+  ansible.builtin.assert:
+    that: item.stat.isdir | default(false)
+  loop: "{{ seed_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Inspect the three repository checkouts
+  ansible.builtin.stat:
+    path: "{{ pipeline_root }}/{{ item.name }}/.git"
+  loop: "{{ experiment_sources }}"
+  register: existing_checkouts
+
+- name: Clone missing repositories on their configured branches
+  ansible.builtin.git:
+    repo: "{{ item.item.repository }}"
+    dest: "{{ pipeline_root }}/{{ item.item.name }}"
+    version: "{{ item.item.branch }}"
+    force: false
+    update: false
+  loop: "{{ existing_checkouts.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not item.stat.exists
+
+- name: Refuse modified tracked code while allowing generated experiment files
+  ansible.builtin.command:
+    argv: "{{ ['git', '-C', pipeline_root + '/' + item.name, 'diff', '--quiet', 'HEAD', '--', '.'] + ([':(exclude)logs/**', ':(exclude)data/**', ':(exclude)current_run_id.json'] if item.name == 'CQT-experiments' else []) }}"
+  loop: "{{ experiment_sources }}"
+  changed_when: false
+
+- name: Fetch configured repository branches
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/{{ item.name }}", fetch, origin, "{{ item.branch }}:refs/remotes/origin/{{ item.branch }}"]
+  loop: "{{ experiment_sources }}"
+  changed_when: false
+
+- name: Check out the configured named branches
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/{{ item.name }}", switch, "{{ item.branch }}"]
+  loop: "{{ experiment_sources }}"
+  register: branch_switch
+  changed_when: "'Switched to' in branch_switch.stderr"
+
+- name: Fast-forward configured branches without discarding local history
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/{{ item.name }}", merge, --ff-only, "origin/{{ item.branch }}"]
+  loop: "{{ experiment_sources }}"
+  register: branch_update
+  changed_when: "'Fast-forward' in branch_update.stdout"
+
+- name: Read actual checkout branches
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/{{ item.name }}", symbolic-ref, --short, HEAD]
+  loop: "{{ experiment_sources }}"
+  register: source_branches
+  changed_when: false
+
+- name: Require the configured named branches
+  ansible.builtin.assert:
+    that: item.stdout == item.item.branch
+  loop: "{{ source_branches.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Read the workspace recipe
+  ansible.builtin.slurp:
+    src: "{{ pipeline_root }}/CQT-experiments/workspace/setup_dev_env.sh"
+  register: workspace_recipe
+
+- name: Require the reviewed parameterized recipe before building any environment
+  ansible.builtin.assert:
+    that:
+      - "'CQT_WORKSPACE_ENV_DIR' in (workspace_recipe.content | b64decode)"
+      - "'CQT_WORKSPACE_HARDWARE_SITE' in (workspace_recipe.content | b64decode)"
+    fail_msg: The selected CQT-experiments branch must support the isolated environment and Keysight fallback paths.
+
+- name: Clone vendor environment into the isolated root
+  ansible.builtin.command:
+    argv: ["{{ hardware_environment_seed }}/bin/virtualenv-clone", "{{ hardware_environment_seed }}", "{{ pipeline_root }}/envs/keysight"]
+    creates: "{{ pipeline_root }}/envs/keysight/bin/python"
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+
+- name: Snapshot existing platform files once, including working calibration files
+  ansible.builtin.command:
+    argv: [cp, -a, "{{ platform_seed }}", "{{ pipeline_root }}/platforms"]
+    creates: "{{ pipeline_root }}/platforms"
+
+- name: Verify platform snapshot revision
+  ansible.builtin.command:
+    argv: [git, -C, "{{ pipeline_root }}/platforms", rev-parse, HEAD]
+  register: platform_head
+  changed_when: false
+
+- name: Require reviewed calibration baseline
+  ansible.builtin.assert:
+    that: platform_head.stdout == platform_revision
+
+- name: Build the experiment environment using its own workspace recipe
+  ansible.builtin.command:
+    argv: [bash, "{{ pipeline_root }}/CQT-experiments/workspace/setup_dev_env.sh"]
+    creates: "{{ pipeline_root }}/envs/runtime/.workspace-recipe-complete"
+  environment:
+    CQT_WORKSPACE_ENV_DIR: "{{ pipeline_root }}/envs/runtime"
+    CQT_WORKSPACE_HARDWARE_SITE: "{{ pipeline_root }}/envs/keysight/lib/python3.12/site-packages"
+    PIP_NO_CACHE_DIR: "1"
+    TMPDIR: "{{ pipeline_root }}/tmp"
+    PYTHONDONTWRITEBYTECODE: "1"
+
+- name: Verify editable locations and fallback precedence without importing hardware
+  ansible.builtin.command:
+    argv: ["{{ pipeline_root }}/envs/runtime/bin/python", -B, "{{ pipeline_root }}/deployment_scripts/verify_workspace.py", "{{ pipeline_root }}"]
+  changed_when: false
+
+- name: Mark a successfully verified workspace build
+  ansible.builtin.copy:
+    content: "Workspace installation completed using CQT-experiments/workspace/setup_dev_env.sh.\n"
+    dest: "{{ pipeline_root }}/envs/runtime/.workspace-recipe-complete"
+    mode: "0600"
+
+- name: Write isolated Slurm submission script
+  ansible.builtin.template:
+    src: run.sbatch.j2
+    dest: "{{ pipeline_root }}/deployment_scripts/run.sbatch"
+    mode: "0700"
+
+- name: Record actual experiment deployment
+  ansible.builtin.command:
+    argv: ["{{ pipeline_root }}/envs/runtime/bin/python", -B, "{{ pipeline_root }}/deployment_scripts/manifest.py", "{{ pipeline_root }}", experiments]
+  register: manifest_result
+  changed_when: manifest_result.stdout == 'changed'

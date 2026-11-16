@@ -1,0 +1,17 @@
+---
+- name: Run exactly one explicitly selected trial operation
+  hosts: all
+  gather_facts: false
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Require the operator to select an approved trial action
+      ansible.builtin.assert:
+        that:
+          - confirm_trial | default(false) | bool
+          - trial_action | default('') in ['submit', 'health', 'report-once']
+    - name: Execute selected trial only on the relevant host
+      ansible.builtin.command:
+        argv: ["{{ pipeline_root }}/deployment_scripts/run", "{{ trial_action }}", --trial]
+      when: >-
+        (trial_action in ['submit', 'health'] and inventory_hostname in groups['experiments'])
+        or (trial_action == 'report-once' and inventory_hostname in groups['reporting'])

@@ -1,0 +1,40 @@
+# Non-secret settings. Run from this repository on the Mac while on NUS VPN.
+deployment_name: cqt-benchmarking-ansible
+secret_file: "{{ lookup('env', 'CQT_PIPELINE_SECRETS') }}"
+database_url: http://54.169.91.191
+timezone: Asia/Singapore
+experiment_hour: "19"
+experiment_minute: "37"
+health_hour: "22"
+health_minute: "05"
+slurm_partition: sinq20
+slurm_sbatch: /usr/local/bin/sbatch
+device: sinq20
+poll_interval: 60
+screen_name: cqt-benchmarking-ansible
+publish_enabled: true
+publish_attempts: 3
+git_publish_name: benchmarking
+git_publish_email: benchmarking@server
+reporting_repository: https://github.com/CQT-S14/CQT-reporting.git
+reporting_revision: a7244673a550acb87b0447582910a3d8775a912c
+publishing_branch: gh-pages
+# Read-only seeds: copied into the new root, never edited by the playbooks.
+hardware_environment_seed: /mnt/home/nqch-deploy/envs/keysight-qcs-py312-274
+platform_seed: /mnt/scratch/qibolab_platforms_nqch
+platform_revision: b2299eaa7ae1be1cfe1f1d7bfff494abbd2da119
+experiment_sources:
+  - name: CQT-experiments
+    repository: https://github.com/CQT-S14/CQT-experiments.git
+    branch: develop
+  - name: CQT-qibocal
+    repository: https://github.com/CQT-S14/CQT-qibocal.git
+    branch: develop
+  - name: CQT-qibolab
+    repository: https://github.com/CQT-S14/CQT-qibolab.git
+    branch: develop
+slack_status_message: >-
+  ⚠️ *Benchmarking pipeline infrastructure works end to end*, but experiment
+  execution requires Keysight control electronics. While the quantum computer
+  uses another vendor’s electronics, scientifically valid results and
+  benchmarking reports remain temporarily unavailable.

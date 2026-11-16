@@ -1,0 +1,20 @@
+.DS_Store
+.venv/
+__pycache__/
+*.pyc
+*.retry
+secrets/
+secrets.yml
+secrets.yaml
+.env
+.env.*
+*.env
+secrets.*.yml
+secrets.*.yaml
+!examples/secrets.example.yml
+*.vault
+cqt-benchmarking-pipeline_SECRETS.yml
+docs/history
+
+# Generated database-client configuration can contain an API token.
+qibo-client.json

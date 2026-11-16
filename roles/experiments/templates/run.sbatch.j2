@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#SBATCH --partition={{ slurm_partition }}
+#SBATCH --chdir={{ pipeline_root }}/CQT-experiments
+#SBATCH --output={{ pipeline_root }}/logs/slurm_sinq20_dev_%j.out
+#SBATCH --error={{ pipeline_root }}/logs/slurm_sinq20_dev_%j.err
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES=0
+if [[ "${CQT_PIPELINE_TRIAL:-0}" == 1 ]]; then
+    exec {{ pipeline_root | quote }}/deployment_scripts/run execute --trial
+fi
+exec {{ pipeline_root | quote }}/deployment_scripts/run execute

@@ -1,0 +1,71 @@
+---
+- name: Check activation prerequisites on both hosts before starting either
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Require explicit activation approval
+      ansible.builtin.assert:
+        that: confirm_activation | default(false) | bool
+    - name: Check host UTC offset for the agreed Singapore cron schedule
+      ansible.builtin.command: date +%z
+      register: utc_offset
+      changed_when: false
+    - name: Require Singapore server time without changing shared server settings
+      ansible.builtin.assert:
+        that: utc_offset.stdout == '+0800'
+      when: inventory_hostname in groups['experiments']
+
+- name: Enable only the isolated experiment schedule
+  hosts: experiments
+  gather_facts: false
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Require explicit activation approval
+      ansible.builtin.assert:
+        that: confirm_activation | default(false) | bool
+    - name: Read experiment runtime configuration
+      ansible.builtin.slurp:
+        src: "{{ pipeline_root }}/config/runtime.json"
+      register: experiment_runtime
+    - name: Enable the experiment deployment in its existing configuration
+      ansible.builtin.copy:
+        content: "{{ (experiment_runtime.content | b64decode | from_json) | combine({'enabled': true}) | to_nice_json }}\n"
+        dest: "{{ pipeline_root }}/config/runtime.json"
+        mode: "0600"
+    - name: Add separately named submission entry
+      ansible.builtin.cron:
+        name: "{{ deployment_name }} experiments"
+        hour: "{{ experiment_hour }}"
+        minute: "{{ experiment_minute }}"
+        job: "{{ pipeline_root }}/deployment_scripts/run submit >> {{ pipeline_root }}/logs/submission.log 2>&1"
+    - name: Add separately named health notification entry
+      ansible.builtin.cron:
+        name: "{{ deployment_name }} health"
+        hour: "{{ health_hour }}"
+        minute: "{{ health_minute }}"
+        job: "{{ pipeline_root }}/deployment_scripts/run health >> {{ pipeline_root }}/logs/health.log 2>&1"
+
+- name: Start only the isolated reporting screen
+  hosts: reporting
+  gather_facts: false
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Require explicit activation approval
+      ansible.builtin.assert:
+        that: confirm_activation | default(false) | bool
+    - name: Mark new reporter active
+      ansible.builtin.copy:
+        content: "enabled\n"
+        dest: "{{ pipeline_root }}/state/enabled"
+        mode: "0600"
+    - name: List screen sessions
+      ansible.builtin.command: screen -ls
+      register: screens
+      changed_when: false
+      failed_when: screens.rc not in [0, 1]
+    - name: Start distinct reporting session if absent
+      ansible.builtin.command:
+        argv: [screen, -dmS, "{{ screen_name }}", -L, -Logfile, "{{ pipeline_root }}/logs/reporting.log", "{{ pipeline_root }}/deployment_scripts/run", report-loop]
+      when: "('.' + screen_name + '\t') not in screens.stdout"

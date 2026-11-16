@@ -1,0 +1,17 @@
+{{ {
+  'root': pipeline_root,
+  'experiments_app': pipeline_root + '/CQT-experiments',
+  'device': device,
+  'slurm_partition': slurm_partition,
+  'sbatch': slurm_sbatch,
+  'poll_interval': poll_interval | int,
+  'publish_enabled': publish_enabled | bool,
+  'publish_attempts': publish_attempts | int,
+  'reporting_repository': reporting_repository,
+  'publishing_branch': publishing_branch,
+  'git_name': git_publish_name,
+  'git_email': git_publish_email,
+  'slack_message': slack_status_message,
+  'screen_name': screen_name,
+  'timezone': timezone,
+} | combine({'enabled': false} if inventory_hostname in groups['experiments'] else {}) | to_nice_json }}

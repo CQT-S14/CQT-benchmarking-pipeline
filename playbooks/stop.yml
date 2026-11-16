@@ -1,0 +1,30 @@
+---
+- name: Stop only new scheduling (never cancel running hardware jobs)
+  hosts: experiments
+  gather_facts: false
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Remove new cron entries only
+      ansible.builtin.cron:
+        name: "{{ deployment_name }} {{ item }}"
+        state: absent
+      loop: [experiments, health]
+    - name: Read experiment runtime configuration
+      ansible.builtin.slurp:
+        src: "{{ pipeline_root }}/config/runtime.json"
+      register: experiment_runtime
+    - name: Disable experiment entry points in existing configuration
+      ansible.builtin.copy:
+        content: "{{ (experiment_runtime.content | b64decode | from_json) | combine({'enabled': false}) | to_nice_json }}\n"
+        dest: "{{ pipeline_root }}/config/runtime.json"
+        mode: "0600"
+
+- name: Request graceful exit of new reporting loop
+  hosts: reporting
+  gather_facts: false
+  vars_files: [../config/pipeline.yml]
+  tasks:
+    - name: Disable next polling cycle; let an in-progress report finish
+      ansible.builtin.file:
+        path: "{{ pipeline_root }}/state/enabled"
+        state: absent
